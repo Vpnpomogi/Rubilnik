@@ -81,6 +81,51 @@ import Foundation
     #expect(!rules.contains("keep state"))
 }
 
+@Test func tunnelInterfacesAreValidatedAndNormalised() {
+    #expect(PFController.normaliseTunnelInterfaces(["utun9"]) == ["utun9"])
+    #expect(PFController.normaliseTunnelInterfaces([" UTUN9 ", "ipsec0"]) == ["utun9", "ipsec0"])
+    #expect(PFController.normaliseTunnelInterfaces(["utun9", "utun9"]) == ["utun9"])
+    #expect(PFController.normaliseTunnelInterfaces(["ppp1", "tun2"]) == ["ppp1", "tun2"])
+    // Empty input means "default", not an error.
+    #expect(PFController.normaliseTunnelInterfaces([]) == [])
+    // Anything that could alter the rules file is rejected.
+    for bad in [["en0"], ["lo0"], [""], ["utun"], ["utun9 } pass out quick all"], ["utun9\nblock all"], ["utun9,"], ["utun9x"]] {
+        #expect(PFController.normaliseTunnelInterfaces(bad) == nil, "accepted: \(bad)")
+    }
+}
+
+@Test func tunnelInterfaceSelectionNarrowsTheGuard() {
+    let guardInstance = NetworkGuard()
+    #expect(guardInstance.tunnelInterfaces == PFController.defaultTunnelInterfaces)
+    #expect(NetworkGuard.isTunnelInterface("utun4"))
+    #expect(NetworkGuard.isTunnelInterface("utun9", among: ["utun9"]))
+    #expect(!NetworkGuard.isTunnelInterface("utun4", among: ["utun9"]))
+    #expect(!NetworkGuard.isTunnelInterface("en0", among: ["utun9"]))
+
+    let rules = PFController.shared.generateRules(targetIPs: ["160.79.104.0/23"], utunInterfaces: ["utun9"])
+    #expect(rules.contains("pass out quick on { utun9 } to <rubilnik_ai_targets> no state"))
+    #expect(!rules.contains("utun4"))
+    // An empty list falls back to the default set instead of producing a rule with no interfaces.
+    let fallback = PFController.shared.generateRules(targetIPs: ["160.79.104.0/23"], utunInterfaces: [])
+    #expect(fallback.contains("utun0") && fallback.contains("ipsec0"))
+}
+
+@Test func tunnelInterfacesSurviveIPCAndOldState() throws {
+    let cmd = IPCCommand.setTunnelInterfaces(["utun9"])
+    let data = try JSONEncoder().encode(cmd)
+    guard case .setTunnelInterfaces(let names) = try JSONDecoder().decode(IPCCommand.self, from: data) else {
+        Issue.record("round trip failed")
+        return
+    }
+    #expect(names == ["utun9"])
+    #expect(!cmd.isReadOnly)
+
+    // State saved by an older build has no tunnelInterfaces key: the default applies.
+    let old = #"{"enabledServices":["Claude"],"autoFreeze":true,"preventedLeakCount":0,"isGuardActive":false,"isPaused":false,"isBreached":false,"pauseRemainingSeconds":0,"currentInterface":"utun4","isVPN":true,"tunnelMode":"TUN","frozenPIDs":[],"protectedProcesses":[],"vpnEndpointIPs":[]}"#
+    let state = try JSONDecoder().decode(RubilnikState.self, from: Data(old.utf8))
+    #expect(state.tunnelInterfaces == PFController.defaultTunnelInterfaces)
+}
+
 @Test func emptyEndpointTableIsStillValid() {
     let rules = PFController.shared.generateRules(targetIPs: ["1.2.3.4"])
     #expect(rules.contains("table <rubilnik_vpn_endpoints> persist\n"))

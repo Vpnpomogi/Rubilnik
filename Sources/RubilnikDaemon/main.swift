@@ -12,6 +12,8 @@ struct DaemonConfig: Codable {
     var customVPNEndpoint: String? = nil
     /// Last addresses that host resolved to, used when DNS is unavailable (e.g. while the tunnel is down).
     var customVPNIPs: [String]? = nil
+    /// Tunnel interfaces chosen by the user; nil or empty means the default (any utun/ipsec/ppp/tun).
+    var tunnelInterfaces: [String]? = nil
 
     init() {}
 
@@ -24,6 +26,13 @@ struct DaemonConfig: Codable {
         preventedLeakCount = try c.decodeIfPresent(Int.self, forKey: .preventedLeakCount) ?? 0
         customVPNEndpoint = try c.decodeIfPresent(String.self, forKey: .customVPNEndpoint)
         customVPNIPs = try c.decodeIfPresent([String].self, forKey: .customVPNIPs)
+        tunnelInterfaces = try c.decodeIfPresent([String].self, forKey: .tunnelInterfaces)
+    }
+
+    /// Interfaces that count as the tunnel; empty means every utun/ipsec/ppp/tun interface.
+    var effectiveTunnelInterfaces: [String] {
+        guard let list = tunnelInterfaces, !list.isEmpty else { return PFController.defaultTunnelInterfaces }
+        return list
     }
 
     static func load() -> DaemonConfig {
@@ -121,6 +130,7 @@ final class DaemonServer: @unchecked Sendable {
             config.save()
         }
 
+        NetworkGuard.shared.tunnelInterfaces = config.effectiveTunnelInterfaces
         locked {
             state.enabledServices = config.services
             state.autoFreeze = config.autoFreeze
@@ -128,6 +138,7 @@ final class DaemonServer: @unchecked Sendable {
             state.isGuardActive = config.guardEnabled
             state.customVPNEndpoint = config.customVPNEndpoint
             state.vpnEndpointIPs = config.customVPNIPs ?? []
+            state.tunnelInterfaces = config.effectiveTunnelInterfaces
         }
 
         setupSignalHandlers()
@@ -226,7 +237,7 @@ final class DaemonServer: @unchecked Sendable {
         let pf = PFController.shared
 
         do {
-            try pf.loadAnchor(rules: pf.generateRules(targetIPs: targets, vpnEndpoints: endpoints))
+            try pf.loadAnchor(rules: pf.generateRules(targetIPs: targets, vpnEndpoints: endpoints, utunInterfaces: NetworkGuard.shared.tunnelInterfaces))
         } catch {
             let message = error.localizedDescription
             locked {
@@ -668,6 +679,28 @@ final class DaemonServer: @unchecked Sendable {
                 }
             }
             return IPCResponse(success: ok, message: message, state: snapshot())
+
+        case .setTunnelInterfaces(let names):
+            guard let normalised = PFController.normaliseTunnelInterfaces(names) else {
+                return IPCResponse(success: false, message: "Недопустимое имя интерфейса: допустимы только utunN, ipsecN, pppN, tunN", state: snapshot())
+            }
+            let value: [String]? = normalised.isEmpty ? nil : normalised
+            var needsReload = false
+            locked {
+                let effective = value ?? PFController.defaultTunnelInterfaces
+                if effective != config.effectiveTunnelInterfaces { needsReload = true }
+                config.tunnelInterfaces = value
+                config.save()
+                NetworkGuard.shared.tunnelInterfaces = effective
+                state.tunnelInterfaces = effective
+            }
+            let label = value.map { $0.joined(separator: ", ") } ?? "любой (utun*, ipsec*, ppp*, tun*)"
+            log("Туннельные интерфейсы: \(label)")
+            if needsReload && locked({ state.isGuardActive && !state.isPaused }) {
+                let result = pfQueue.sync { applyGuard() }
+                return IPCResponse(success: result.ok, message: "Туннель: \(label). " + result.message, state: snapshot())
+            }
+            return IPCResponse(success: true, message: "Туннель: \(label)", state: snapshot())
 
         case .resetStats:
             locked {

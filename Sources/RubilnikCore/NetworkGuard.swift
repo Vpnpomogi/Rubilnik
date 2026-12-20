@@ -45,15 +45,22 @@ public final class NetworkGuard: @unchecked Sendable {
     /// Route lookups use a literal address (Anthropic's range) so that polling never triggers DNS.
     public static let routeProbeAddress = "160.79.104.10"
 
+    /// Interfaces that count as "inside the tunnel". By default every utun/ipsec/ppp/tun
+    /// interface; can be narrowed (for example to the one VPN tunnel) when a second VPN is up.
+    public var tunnelInterfaces: [String] = PFController.defaultTunnelInterfaces
+
     public init() {}
 
     private func run(_ path: String, _ args: [String]) -> String? {
         Shell.run(path, args)?.out
     }
 
+    public static func isTunnelInterface(_ name: String, among interfaces: [String]) -> Bool {
+        interfaces.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
     public static func isTunnelInterface(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return lower.hasPrefix("utun") || lower.hasPrefix("tun") || lower.hasPrefix("ppp") || lower.hasPrefix("ipsec")
+        isTunnelInterface(name, among: PFController.defaultTunnelInterfaces)
     }
 
     /// Asks the routing table which interface traffic to the target would leave through.
@@ -73,7 +80,7 @@ public final class NetworkGuard: @unchecked Sendable {
             }
         }
 
-        let hasTun = Self.isTunnelInterface(iface)
+        let hasTun = Self.isTunnelInterface(iface, among: tunnelInterfaces)
         var mode: TunnelMode = hasTun ? .tun : .none
         if !hasTun, checkSystemProxyActive() { mode = .systemProxy }
 
@@ -192,7 +199,7 @@ public final class NetworkGuard: @unchecked Sendable {
             guard cols.count >= 4 else { continue }
             let dest = cols[0], flags = cols[2], netif = cols[3]
             guard flags.contains("H"), flags.contains("G"), flags.contains("S"), !flags.contains("W"),
-                  !Self.isTunnelInterface(netif), !netif.hasPrefix("lo") else { continue }
+                  !Self.isTunnelInterface(netif, among: tunnelInterfaces), !netif.hasPrefix("lo") else { continue }
             let octets = dest.split(separator: ".").compactMap { UInt8($0) }
             guard octets.count == 4, dest.split(separator: ".").count == 4 else { continue }
             if Self.isPrivateIPv4(octets) { continue }

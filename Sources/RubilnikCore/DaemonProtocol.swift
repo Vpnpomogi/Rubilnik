@@ -26,6 +26,8 @@ public struct RubilnikState: Codable, Sendable {
     public var customVPNEndpoint: String?
     /// Addresses currently allow-listed as VPN servers (auto-detected host routes plus the user's server).
     public var vpnEndpointIPs: [String]
+    /// Interfaces that count as the tunnel (by default every utun/ipsec/ppp/tun).
+    public var tunnelInterfaces: [String]
     public var lastError: String?
 
     public init(
@@ -47,6 +49,7 @@ public struct RubilnikState: Codable, Sendable {
         autoFreeze: Bool = true,
         customVPNEndpoint: String? = nil,
         vpnEndpointIPs: [String] = [],
+        tunnelInterfaces: [String] = PFController.defaultTunnelInterfaces,
         lastError: String? = nil
     ) {
         self.isGuardActive = isGuardActive
@@ -67,6 +70,7 @@ public struct RubilnikState: Codable, Sendable {
         self.autoFreeze = autoFreeze
         self.customVPNEndpoint = customVPNEndpoint
         self.vpnEndpointIPs = vpnEndpointIPs
+        self.tunnelInterfaces = tunnelInterfaces
         self.lastError = lastError
     }
 
@@ -90,6 +94,7 @@ public struct RubilnikState: Codable, Sendable {
         autoFreeze = try c.decodeIfPresent(Bool.self, forKey: .autoFreeze) ?? true
         customVPNEndpoint = try c.decodeIfPresent(String.self, forKey: .customVPNEndpoint)
         vpnEndpointIPs = try c.decodeIfPresent([String].self, forKey: .vpnEndpointIPs) ?? []
+        tunnelInterfaces = try c.decodeIfPresent([String].self, forKey: .tunnelInterfaces) ?? PFController.defaultTunnelInterfaces
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
     }
 
@@ -111,6 +116,8 @@ public enum IPCCommand: Codable, Sendable {
     case resetStats
     /// nil leaves a setting unchanged.
     case configure(services: [String]?, autoFreeze: Bool?, customVPNEndpoint: String?)
+    /// Interfaces that count as the tunnel; an empty list restores the default (any utun/ipsec/ppp/tun).
+    case setTunnelInterfaces([String])
 
     /// Commands that only read state and may be sent by any local user.
     public var isReadOnly: Bool {

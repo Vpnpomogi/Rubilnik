@@ -30,6 +30,7 @@ func printHelp() {
       services            Показать, какие нейросети защищаются
       services <список>   Задать список, например: rubilnik services Claude,Cursor
       vpn [адрес|clear]   Показать, задать или убрать VPN-сервер в белом списке
+      tunnel [интерфейс…|all]  Какой туннель считается VPN (по умолчанию любой utun/ipsec/ppp/tun)
       autofreeze [on|off] Замораживать ли процессы ИИ при обрыве туннеля
       freeze              Заморозить процессы выбранных ИИ (SIGSTOP)
       resume              Разморозить процессы (SIGCONT)
@@ -84,6 +85,9 @@ case "status":
         }
         print("  Статус защиты:         \(shield)")
         print("  Маршрут к ИИ:          \(state.currentInterface) (режим: \(state.tunnelMode.rawValue))")
+        if state.tunnelInterfaces != PFController.defaultTunnelInterfaces {
+            print("  Туннель:               только \(state.tunnelInterfaces.joined(separator: ", "))")
+        }
         print("  Правил в якоре pf:     \(state.pfRuleCount) (подключение: \(state.pfAttachMode.rawValue))")
         if let probe = state.leakProbePassed {
             print("  Зонд прямого трафика:  \(probe ? "\(green)отклонён ✓\(reset)" : "\(red)ПРОШЁЛ — утечка возможна\(reset)")")
@@ -163,6 +167,27 @@ case "vpn":
             print("   Задать: rubilnik vpn <vless://… или IP:порт>     Убрать: rubilnik vpn clear")
         }
         print("   Адреса в белом списке: \(state.vpnEndpointIPs.isEmpty ? "нет" : state.vpnEndpointIPs.joined(separator: ", "))")
+    }
+
+case "tunnel":
+    if args.count > 2 {
+        let raw = args[2...].joined(separator: ",")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let reset = raw.count == 1 && ["all", "default", "any", "clear", "-"].contains(raw[0].lowercased())
+        runDaemonCommand(.setTunnelInterfaces(reset ? [] : raw))
+    } else {
+        guard let state = RubilnikClient.send(.status)?.state else {
+            print("❌ \(daemonHint)")
+            exit(2)
+        }
+        if state.tunnelInterfaces == PFController.defaultTunnelInterfaces {
+            print("🔌 Туннель: любой туннельный интерфейс (utun*, ipsec*, ppp*, tun*)")
+        } else {
+            print("🔌 Туннель: только \(state.tunnelInterfaces.joined(separator: ", "))")
+        }
+        print("   Ограничить одним: rubilnik tunnel utun9     Вернуть по умолчанию: rubilnik tunnel all")
     }
 
 case "autofreeze":

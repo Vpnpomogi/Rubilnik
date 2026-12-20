@@ -26,6 +26,21 @@ public final class PFController: @unchecked Sendable {
     public static let defaultTunnelInterfaces: [String] =
         (0..<32).map { "utun\($0)" } + ["ipsec", "ppp", "tun"].flatMap { name in (0..<4).map { "\(name)\($0)" } }
 
+    /// Validates and normalises a user-supplied tunnel interface list. Returns nil when any name
+    /// is not a plain tunnel interface (utunN, ipsecN, pppN, tunN): the list is written into a
+    /// rules file that root loads, so nothing else may get through. Empty input means "default".
+    public static func normaliseTunnelInterfaces(_ names: [String]) -> [String]? {
+        var out: [String] = []
+        for raw in names {
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let prefix = ["ipsec", "utun", "ppp", "tun"].first(where: { name.hasPrefix($0) }) else { return nil }
+            let digits = name.dropFirst(prefix.count)
+            guard name.utf8.count <= 16, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            if !out.contains(name) { out.append(name) }
+        }
+        return out
+    }
+
     public init() {}
 
     // MARK: Rule generation
@@ -39,6 +54,7 @@ public final class PFController: @unchecked Sendable {
         vpnEndpoints: Set<String> = [],
         utunInterfaces: [String] = PFController.defaultTunnelInterfaces
     ) -> String {
+        let interfaces = utunInterfaces.isEmpty ? PFController.defaultTunnelInterfaces : utunInterfaces
         var lines: [String] = []
         lines.append("# Rubilnik anti-leak rules (generated)")
         lines.append(tableLine(Self.endpointTableName, vpnEndpoints))
@@ -49,7 +65,7 @@ public final class PFController: @unchecked Sendable {
         // AI traffic is allowed on tunnel interfaces only. Stateless on purpose: a pf state is
         // not bound to an interface by default, so a state created on utun could otherwise let
         // packets of the same connection out through en0 after the tunnel drops.
-        lines.append("pass out quick on { \(utunInterfaces.joined(separator: ", ")) } to <\(Self.tableName)> no state")
+        lines.append("pass out quick on { \(interfaces.joined(separator: ", ")) } to <\(Self.tableName)> no state")
         // Everything else towards AI addresses (any interface, any protocol, IPv4 and IPv6) is refused.
         lines.append("block return out quick to <\(Self.tableName)>")
         lines.append("")
